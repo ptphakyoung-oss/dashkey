@@ -336,6 +336,18 @@
   /* EMPTY */
   .empty-msg { font-size: 12.5px; color: var(--text-muted); font-style: italic; padding: 4px 0; }
 
+  /* GITHUB STATUS */
+  .gh-status {
+    padding: 6px 14px; border-radius: 8px; font-size: 12px; font-weight: 600;
+    cursor: pointer; transition: var(--transition); white-space: nowrap;
+    backdrop-filter: blur(4px);
+  }
+  .gh-status:hover { filter: brightness(1.15); transform: translateY(-1px); }
+  .status-idle   { background: rgba(255,255,255,.12); color: rgba(255,255,255,.7); }
+  .status-saving { background: rgba(245,158,11,.25); color: #FCD34D; }
+  .status-ok     { background: rgba(39,174,96,.25); color: #6EE7B7; }
+  .status-error  { background: rgba(239,68,68,.25); color: #FCA5A5; }
+
   /* SCROLLBAR */
   ::-webkit-scrollbar { width: 6px; }
   ::-webkit-scrollbar-track { background: transparent; }
@@ -366,6 +378,7 @@
     <div class="header-actions">
       <div class="header-stat" id="stat-areas"><strong id="area-count">9</strong>개 분야</div>
       <div class="header-stat" id="stat-keywords"><strong id="keyword-count">0</strong>개 키워드</div>
+      <div id="gh-status" class="gh-status status-idle" onclick="showTokenModal()" title="클릭하여 GitHub 설정">☁️ GitHub 미연결</div>
     </div>
   </div>
 </header>
@@ -380,19 +393,15 @@
       <input type="text" id="search-input" placeholder="키워드 검색..." oninput="filterKeywords(this.value)">
     </div>
     <div class="toolbar-right">
+      <button class="btn btn-secondary" onclick="showTokenModal()">
+        ⚙️ GitHub 연결 설정
+      </button>
       <button class="btn btn-secondary" onclick="exportJSON()" id="export-btn">
         <svg width="14" height="14" fill="none" stroke="currentColor" stroke-width="2" viewBox="0 0 24 24">
           <path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><polyline points="7 10 12 15 17 10"/><line x1="12" y1="15" x2="12" y2="3"/>
         </svg>
-        JSON 내보내기
+        백업 다운로드
       </button>
-      <label class="btn btn-secondary" style="cursor:pointer">
-        <svg width="14" height="14" fill="none" stroke="currentColor" stroke-width="2" viewBox="0 0 24 24">
-          <path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><polyline points="17 8 12 3 7 8"/><line x1="12" y1="3" x2="12" y2="15"/>
-        </svg>
-        JSON 불러오기
-        <input type="file" accept=".json" style="display:none" onchange="importJSON(event)">
-      </label>
       <button class="btn btn-primary" onclick="showAddAreaModal()">
         <svg width="14" height="14" fill="none" stroke="currentColor" stroke-width="2" viewBox="0 0 24 24">
           <line x1="12" y1="5" x2="12" y2="19"/><line x1="5" y1="12" x2="19" y2="12"/>
@@ -407,6 +416,27 @@
 <main>
   <div class="grid" id="card-grid"></div>
 </main>
+
+<!-- MODAL: GitHub 토큰 설정 -->
+<div class="modal-overlay" id="modal-token" onclick="closeModal('modal-token', event)">
+  <div class="modal" onclick="event.stopPropagation()">
+    <h2>⚙️ GitHub 자동 저장 설정</h2>
+    <p>토큰을 한 번만 입력하면, 키워드를 수정할 때마다 <strong>자동으로 GitHub에 저장</strong>됩니다.<br>별도로 내보내기/업로드할 필요가 없습니다!</p>
+    <div class="form-group">
+      <label>GitHub Personal Access Token (PAT)</label>
+      <input class="form-control" id="token-input" type="password" placeholder="ghp_xxxxxxxxxxxxxxxx">
+      <div style="margin-top:6px;font-size:12px;color:#718096">
+        💡 토큰은 이 브라우저에만 저장되며 외부로 전송되지 않습니다.<br>
+        발급: GitHub → Settings → Developer settings → Personal access tokens → Tokens (classic) → <strong>repo</strong> 권한
+      </div>
+    </div>
+    <div class="modal-actions">
+      <button class="btn btn-danger" onclick="deleteToken()" style="margin-right:auto">토큰 삭제</button>
+      <button class="btn btn-secondary" onclick="closeModal('modal-token')">취소</button>
+      <button class="btn btn-success" onclick="saveToken()">✅ 저장 후 연결</button>
+    </div>
+  </div>
+</div>
 
 <!-- MODAL: Add Area -->
 <div class="modal-overlay" id="modal-area" onclick="closeModal('modal-area', event)">
@@ -706,6 +736,86 @@ function importJSON(event) {
 }
 
 // ============================================================
+// GITHUB 자동 저장
+// ============================================================
+const GH_REPO     = 'ptphakyoung-oss/dashkey';
+const GH_FILE     = 'keywords.json';
+const GH_TOKEN_KEY = 'gh_pat_token';
+
+function getToken() { return localStorage.getItem(GH_TOKEN_KEY) || ''; }
+
+function setGitHubStatus(state) {
+  const el = document.getElementById('gh-status');
+  if (!el) return;
+  const map = {
+    idle:   { icon: '☁️', text: 'GitHub 미연결', cls: 'status-idle' },
+    saving: { icon: '⏳', text: 'GitHub 저장 중...', cls: 'status-saving' },
+    ok:     { icon: '✅', text: 'GitHub 저장 완료', cls: 'status-ok' },
+    error:  { icon: '❌', text: 'GitHub 저장 실패', cls: 'status-error' },
+  };
+  const s = map[state] || map.idle;
+  el.className = `gh-status ${s.cls}`;
+  el.innerHTML = `${s.icon} ${s.text}`;
+}
+
+async function pushToGitHub() {
+  const token = getToken();
+  if (!token) { setGitHubStatus('idle'); return; }
+  setGitHubStatus('saving');
+  try {
+    const content = btoa(unescape(encodeURIComponent(JSON.stringify(data, null, 2))));
+    const getRes = await fetch(`https://api.github.com/repos/${GH_REPO}/contents/${GH_FILE}`, {
+      headers: { Authorization: `token ${token}`, Accept: 'application/vnd.github.v3+json' }
+    });
+    const sha = getRes.ok ? (await getRes.json()).sha : undefined;
+    const putRes = await fetch(`https://api.github.com/repos/${GH_REPO}/contents/${GH_FILE}`, {
+      method: 'PUT',
+      headers: { Authorization: `token ${token}`, 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        message: `키워드 업데이트 ${new Date().toLocaleString('ko-KR')}`,
+        content,
+        ...(sha ? { sha } : {})
+      })
+    });
+    if (!putRes.ok) throw new Error(putRes.status);
+    setGitHubStatus('ok');
+  } catch(e) {
+    setGitHubStatus('error');
+    showToast('GitHub 저장 실패 — 설정에서 토큰을 확인해주세요.', 'error');
+  }
+}
+
+function showTokenModal() {
+  document.getElementById('token-input').value = getToken();
+  document.getElementById('modal-token').classList.add('active');
+  setTimeout(() => document.getElementById('token-input').focus(), 100);
+}
+
+function saveToken() {
+  const t = document.getElementById('token-input').value.trim();
+  if (!t) { showToast('토큰을 입력해주세요.', 'error'); return; }
+  localStorage.setItem(GH_TOKEN_KEY, t);
+  closeModal('modal-token');
+  showToast('GitHub 토큰 저장 완료! 이제 키워드가 자동으로 GitHub에 저장됩니다.', 'success');
+  pushToGitHub();
+}
+
+function deleteToken() {
+  if (!confirm('토큰을 삭제하면 GitHub 자동 저장이 중단됩니다. 삭제할까요?')) return;
+  localStorage.removeItem(GH_TOKEN_KEY);
+  closeModal('modal-token');
+  setGitHubStatus('idle');
+  showToast('토큰이 삭제됐습니다.');
+}
+
+// saveData 재정의: 저장 후 자동 GitHub push
+function saveData() {
+  localStorage.setItem(STORAGE_KEY, JSON.stringify(data));
+  updateStats();
+  pushToGitHub();
+}
+
+// ============================================================
 // TOAST
 // ============================================================
 let toastTimer;
@@ -734,6 +844,7 @@ document.addEventListener('keydown', e => {
 // INIT
 // ============================================================
 render();
+if (getToken()) { setGitHubStatus('ok'); } else { setGitHubStatus('idle'); }
 </script>
 </body>
 </html>
